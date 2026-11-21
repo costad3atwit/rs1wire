@@ -1,0 +1,33 @@
+log: benchmarks/logs/run_20261120T195153Z.log
+Already up to date.
+python: /home/costad3/rs1wire/benchmarks/venv/bin/python (Python 3.13.5)
+   Compiling rs1wire v0.1.0 (/home/costad3/rs1wire)
+    Finished `release` profile [optimized] target(s) in 4.06s
+order: py rs, 1 trials per block, extra args: --counts 1 10
+commit: 42be6abe5a6c
+cpu governor: ondemand, cur freq: 2400000 kHz, soc temp: 53450 m°C, throttled=0x0
+=== py: 19:51:57Z ===
+run 20261120T195157Z: kernel 6.18.50+rpt-rpi-2712, Debian GNU/Linux 13 (trixie) (debian 13)
+  w1-therm-api 0.1.0 (pypi)
+  w1thermsensor 2.3.0 (pypi+aiofiles==25.1.0)
+methods: w1thermsensor-seq, w1thermsensor-async, w1-therm-api-seq, w1-therm-api-bulk
+seed 3070158692, gap 0.0s
+sensors (sorted): 0000001a9208, 0000001ab287, 0000001ad4f2, 0000001af644, 000000c94e87, 000000c9a674, 000000c9da92, 000000ca7358, 000000cb6d44, 000000cc6c3a
+bus search disabled on w1_bus_master2 (was -1)
+  warmup done
+  trial 1/1 done
+bus search restored (-1)
+Results appended to /home/costad3/rs1wire/benchmarks/timings.csv
+=== rs: 19:52:55Z ===
+run 20261120T195255Z: kernel 6.18.50+rpt-rpi-2712, Debian GNU/Linux 13 (trixie) (debian 13)
+  rs1wire 0.1.0 (git:42be6abe5a6c), rustc 1.99.0 (b940084d7 2026-09-28) (release)
+methods: rs1wire-seq, rs1wire-bulk
+seed 1263169284, gap 0.0s
+sensors (sorted): 28-0000001a9208, 28-0000001ab287, 28-0000001ad4f2, 28-0000001af644, 28-000000c94e87, 28-000000c9a674, 28-000000c9da92, 28-000000ca7358, 28-000000cb6d44, 28-000000cc6c3a
+bus search disabled on w1_bus_master2 (was -1)
+  warmup done
+  trial 1/1 done
+Results appended to /home/costad3/rs1wire/benchmarks/timings.csv
+bus search restored (-1)
+=== done: 19:53:17Z ===
+cpu governor: ondemand, cur freq: 2400000 kHz, soc temp: 49050 m°C, throttled=0x0

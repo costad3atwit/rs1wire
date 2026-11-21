@@ -55,3 +55,6 @@ LaTex/rs1wire.fls
 
 # Python bytecode
 __pycache__/
+
+# Benchmark run logs under results/ are data; keep them
+!results/**/*.log

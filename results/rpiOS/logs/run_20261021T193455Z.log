@@ -1,0 +1,5 @@
+log: benchmarks/logs/run_20261021T193455Z.log
+Already up to date.
+run_all: /home/costad3/rs1wire/benchmarks/venv/bin/python can't import
+w1_therm_api and w1thermsensor. Install them into benchmarks/venv
+(benchmarks/venv/bin/pip install w1thermsensor==2.3.0 w1-therm-api), or point VENV at the venv that has them.

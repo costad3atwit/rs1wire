@@ -224,7 +224,8 @@ What **is** new:
 - [ ] Before final writeup, recheck whether PR #120 has been merged or released and update claim wording if so
 - [x] Confirm from the kernel ABI/source that a second access after a consumed bulk result starts a fresh conversion
   - Confirmed in rpi-6.18.y source: `w1_slave_show` and `temperature_show` read the scratchpad and clear the flag when it is 1, and call `convert_t()` when it is 0. (supports the w1-therm-api fallback finding)
-- [ ] Pick the second Linux distribution for benchmarking and confirm w1-gpio/w1-therm support on Pi 5
+- [x] Pick the second Linux distribution for benchmarking and confirm w1-gpio/w1-therm support on Pi 5
+  - Ubuntu Server (Canonical `linux-raspi` kernel, a different kernel build from Raspberry Pi OS's `rpt` kernel). Support confirmed on hardware by `examples/smoke` before benchmarking.
 - **Priority literature to read before starting development**:
   - [ ] Source 5 (PyO3/Rust bindings overhead study): centerpiece for the speedup claim
   - [ ] Sources 8 & 9 (PREEMPT_RT / userspace-vs-kernel GPIO latency studies): backbone of the bit-banging reliability argument
@@ -292,3 +293,4 @@ What **is** new:
 - **11/1/2026:** Split the bulk-read state diagram (paper Fig. bulk_states) into panels: (a) per-sensor states within one `BulkConversion` handle and (b) bus status from `therm_bulk_read`. Panel (b)'s initial transition is now labeled "w1 driver loaded". Added a writeup to-do to explain it.
 - **11/20/2026:** Pre-results review. Added `w1thermsensor-async` to timing.py (needed to verify the bus-mutex claim; executor sized to max N). Dropped the DS2413 and Regime 3 entirely. `run_all.sh` now requires aiofiles and logs CPU governor/frequency/temperature/throttling. Corrected the stale CRC note (bulk reads use `w1_slave`), ticked finished milestones, recorded the Raspberry Pi OS environment in CLAUDE.md, ran `cargo fmt`, ignored `__pycache__`.
 - **11/20/2026 (smoke test on Pi):** First hardware smoke run showed bulk triggers silently ignored (trigger returned in 135 µs, every read did a fresh ~800 ms conversion, reads past 1 s hit `Expired`). Cause, from `therm_bulk_read_store` in rpi-6.18.y: the kernel acts only on an 8-byte write (`sizeof("trigger")`), and the crate wrote 7 bytes. The store returns success for every write and only logs failures to dmesg, so the crate can't detect a rejected trigger from the write. Fixed: the crate and `examples/smoke.rs` write `trigger\n`; removed the dead `ENODEV` mapping; smoke now checks the trigger took effect. w1-therm-api writes `trigger\n` and was unaffected. Worth a sentence in the paper: the kernel ABI reports trigger failures only through the kernel log.
+- **11/21/2026:** Raspberry Pi OS results collected (`results/rpiOS/`, run `20261120T195922Z`, 720 rows, 0 failed reads). Chose Ubuntu Server as the second distribution. Result logs under `results/` are now tracked despite the `*.log` ignore rule.

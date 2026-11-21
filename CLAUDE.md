@@ -10,7 +10,7 @@ Python bindings are a stretch goal, not part of the minimum scope.
 
 ## Target environment
 
-- Raspberry Pi 5 running Raspberry Pi OS (Debian 13 "trixie", kernel `6.18.50+rpt-rpi-2712`) with the `w1-gpio` and `w1-therm` kernel modules, plus at least one other Linux distribution on the same board (TBD)
+- Raspberry Pi 5 running Raspberry Pi OS (Debian 13 "trixie", kernel `6.18.50+rpt-rpi-2712`) with the `w1-gpio` and `w1-therm` kernel modules, plus Ubuntu Server on the same board (exact release and `linux-raspi` kernel version: record here once installed)
 - Sensors: up to 10 DS18B20s on one bus (GPIO4). No other 1-Wire devices are used.
 - Known risk: a Pi 5/RP1 w1-gpio instability bug may exist on some kernels. Plan is to pin a kernel version where it's resolved.
 

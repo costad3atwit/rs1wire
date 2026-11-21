@@ -1,0 +1,3 @@
+log: benchmarks/logs/run_20261021T192432Z.log
+Already up to date.
+run_all: passwordless sudo is needed to disable bus search.

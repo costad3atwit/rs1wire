@@ -1,0 +1,109 @@
+log: benchmarks/logs/run_20261021T193545Z.log
+Already up to date.
+python: /home/costad3/rs1wire/benchmarks/venv/bin/python (Python 3.13.5)
+    Finished `release` profile [optimized] target(s) in 0.02s
+order: py rs rs py, 15 trials per block, extra args: none
+commit: f955d92e57c6
+=== py: 19:35:46Z ===
+run 20261021T193546Z: kernel 6.18.50+rpt-rpi-2712, Debian GNU/Linux 13 (trixie) (debian 13)
+  w1thermsensor 2.3.0 (pypi)
+  w1-therm-api 0.1.0 (pypi)
+methods: w1thermsensor-seq, w1-therm-api-seq, w1-therm-api-bulk
+seed 3917765235, gap 0.0s
+sensors (sorted): 0000001a9208, 0000001ab287, 0000001ad4f2, 0000001af644, 000000c94e87, 000000c9a674, 000000c9da92, 000000ca7358, 000000cb6d44, 000000cc6c3a
+bus search disabled on w1_bus_master2 (was -1)
+  warmup done
+  trial 1/15 done
+  trial 2/15 done
+  trial 3/15 done
+  trial 4/15 done
+  trial 5/15 done
+  trial 6/15 done
+  trial 7/15 done
+  trial 8/15 done
+  trial 9/15 done
+  trial 10/15 done
+  trial 11/15 done
+  trial 12/15 done
+  trial 13/15 done
+  trial 14/15 done
+  trial 15/15 done
+bus search restored (-1)
+Results appended to /home/costad3/rs1wire/benchmarks/timings.csv
+=== rs: 19:44:31Z ===
+run 20261021T194431Z: kernel 6.18.50+rpt-rpi-2712, Debian GNU/Linux 13 (trixie) (debian 13)
+  rs1wire 0.1.0 (git:f955d92e57c6), rustc 1.99.0 (b940084d7 2026-09-28) (release)
+methods: rs1wire-seq, rs1wire-bulk
+seed 1433709779, gap 0.0s
+sensors (sorted): 28-0000001a9208, 28-0000001ab287, 28-0000001ad4f2, 28-0000001af644, 28-000000c94e87, 28-000000c9a674, 28-000000c9da92, 28-000000ca7358, 28-000000cb6d44, 28-000000cc6c3a
+bus search disabled on w1_bus_master2 (was -1)
+  warmup done
+  trial 1/15 done
+  trial 2/15 done
+  trial 3/15 done
+  trial 4/15 done
+  trial 5/15 done
+  trial 6/15 done
+  trial 7/15 done
+  trial 8/15 done
+  trial 9/15 done
+  trial 10/15 done
+  trial 11/15 done
+  trial 12/15 done
+  trial 13/15 done
+  trial 14/15 done
+  trial 15/15 done
+Results appended to /home/costad3/rs1wire/benchmarks/timings.csv
+bus search restored (-1)
+=== rs: 19:56:54Z ===
+run 20261021T195654Z: kernel 6.18.50+rpt-rpi-2712, Debian GNU/Linux 13 (trixie) (debian 13)
+  rs1wire 0.1.0 (git:f955d92e57c6), rustc 1.99.0 (b940084d7 2026-09-28) (release)
+methods: rs1wire-seq, rs1wire-bulk
+seed 2696707507, gap 0.0s
+sensors (sorted): 28-0000001a9208, 28-0000001ab287, 28-0000001ad4f2, 28-0000001af644, 28-000000c94e87, 28-000000c9a674, 28-000000c9da92, 28-000000ca7358, 28-000000cb6d44, 28-000000cc6c3a
+bus search disabled on w1_bus_master2 (was -1)
+  warmup done
+  trial 1/15 done
+  trial 2/15 done
+  trial 3/15 done
+  trial 4/15 done
+  trial 5/15 done
+  trial 6/15 done
+  trial 7/15 done
+  trial 8/15 done
+  trial 9/15 done
+  trial 10/15 done
+  trial 11/15 done
+  trial 12/15 done
+  trial 13/15 done
+  trial 14/15 done
+  trial 15/15 done
+Results appended to /home/costad3/rs1wire/benchmarks/timings.csv
+bus search restored (-1)
+=== py: 20:09:17Z ===
+run 20261021T200917Z: kernel 6.18.50+rpt-rpi-2712, Debian GNU/Linux 13 (trixie) (debian 13)
+  w1-therm-api 0.1.0 (pypi)
+  w1thermsensor 2.3.0 (pypi)
+methods: w1thermsensor-seq, w1-therm-api-seq, w1-therm-api-bulk
+seed 1476395037, gap 0.0s
+sensors (sorted): 0000001a9208, 0000001ab287, 0000001ad4f2, 0000001af644, 000000c94e87, 000000c9a674, 000000c9da92, 000000ca7358, 000000cb6d44, 000000cc6c3a
+bus search disabled on w1_bus_master2 (was -1)
+  warmup done
+  trial 1/15 done
+  trial 2/15 done
+  trial 3/15 done
+  trial 4/15 done
+  trial 5/15 done
+  trial 6/15 done
+  trial 7/15 done
+  trial 8/15 done
+  trial 9/15 done
+  trial 10/15 done
+  trial 11/15 done
+  trial 12/15 done
+  trial 13/15 done
+  trial 14/15 done
+  trial 15/15 done
+bus search restored (-1)
+Results appended to /home/costad3/rs1wire/benchmarks/timings.csv
+=== done: 20:18:02Z ===

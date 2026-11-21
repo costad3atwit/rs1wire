@@ -1,0 +1,10 @@
+log: benchmarks/logs/run_20261021T193309Z.log
+Already up to date.
+    Finished `release` profile [optimized] target(s) in 0.16s
+order: py rs rs py, 15 trials per block, extra args: none
+commit: 1d34118b0a86
+=== py: 19:33:10Z ===
+Traceback (most recent call last):
+  File "/home/costad3/rs1wire/benchmarks/timing.py", line 58, in <module>
+    from w1_therm_api import W1Bus
+ModuleNotFoundError: No module named 'w1_therm_api'
