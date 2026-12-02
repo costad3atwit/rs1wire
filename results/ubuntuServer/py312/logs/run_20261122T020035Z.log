@@ -1,0 +1,8 @@
+log: benchmarks/logs/run_20261122T020035Z.log
+Already up to date.
+python: /home/costad3/rs1wire/benchmarks/venv/bin/python (Python 3.12.3)
+    Finished `release` profile [optimized] target(s) in 0.02s
+order: py rs rs py, 15 trials per block, extra args: none
+commit: 9ba106f1c90b
+cpu governor: ondemand, cur freq: 2400000 kHz, soc temp: 49050 m°C, throttled=0x0
+=== py: 02:00:36Z ===

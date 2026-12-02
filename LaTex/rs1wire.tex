@@ -15,18 +15,16 @@
 \definecolor{errbulk}{RGB}{252,245,210}
 \definecolor{errother}{RGB}{226,242,226}
 \usepackage{url}
-\usepackage{tabularx} % full-width tables (Tables~\ref{tab:seq}, \ref{tab:bulk})
+\usepackage{tabularx} % results tables (Tables~\ref{tab:wall}--\ref{tab:speedup})
 \newcolumntype{Y}{>{\centering\arraybackslash}X}
 \usepackage[caption=false,font=footnotesize]{subfig}
 \usepackage[hidelinks]{hyperref} % load last: makes \ref and \cite clickable
 \def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
     T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
 \begin{document}
+\bstctlcite{IEEEexample:BSTcontrol}
 
-\title{rs1Wire: An Efficient Rust Ecosystem for 1-Wire Thermal Sensors Using Linux\\
-{\footnotesize \textsuperscript{*}Note: Sub-titles are not captured for https://ieeexplore.ieee.org  and
-should not be used}
-}
+\title{rs1Wire: An Efficient Rust Ecosystem for 1-Wire Thermal Sensors Using Linux\\}
 
 \author{\IEEEauthorblockN{1\textsuperscript{st} David Costa}
 \IEEEauthorblockA{\textit{School of Computing and Data Science} \\
@@ -44,11 +42,13 @@ neyaza@wit.edu}
 \maketitle
 
 \begin{abstract}
-
-This paper is a Work-in-Progress, and as such contains many bulleted lists for my own organizational purposes.
-The Introduction, and Methodology sections are have been written with the flow of the final paper.
-Other sections are being converted from bulleted notes to full prose.
-
+Linux exposes DS18B20 temperature sensors through the kernel's w1 sysfs interface, including a bulk-read mechanism that starts a conversion on every sensor on a bus at once.
+Existing Rust 1-Wire crates instead bit-bang the protocol from userspace, and existing Python libraries either read sensors one at a time or use bulk reads without guarding against stale results, which the kernel returns silently and without expiry.
+This paper presents rs1wire, a Rust crate built on the kernel interface that provides sensor discovery, individual and bulk reads, and resolution and conversion-time configuration.
+Its bulk-read API ties every result to the conversion that produced it, refusing double reads, expired results, and sensors absent when the conversion began, and every read recomputes the scratchpad CRC and reports each failure cause as a distinct error type.
+On a Raspberry Pi 5 with ten sensors, evaluated under two Linux kernels across 6,480 reads with no failures, bulk polling was 8.2 to 8.6 times faster than sequential polling at ten sensors, used about a third less CPU time, and reduced the age of the oldest reading in a poll from over 7~s to at most 0.2~s.
+Asynchronous sequential reads gave no benefit, because the kernel serializes conversions on a bus.
+rs1wire's bulk path performed on par with an existing Python bulk-read library, so its stale-read prevention and integrity checks add no measurable cost.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -156,7 +156,7 @@ This project is limited in scope by the following hardware and software constrai
 \begin{itemize}
 \item \textbf{Hardware:} Raspberry Pi 5, DS18B20 only \cite{ds18b20_datasheet}, 10 sensors on one bus, externally powered (not parasite)
 \item \textbf{Software:} Linux kernel w1 sysfs interface \cite{kernel_w1_therm_docs}; no userspace 1-Wire timing
-\item \textbf{Kernels tested:} `6.18.50+rpt-rpi-2712` (Raspberry Pi OS, Debian 13 trixie) `[will verify at time of experiment execution. Stated as the current version]`; second distribution `[TBD]` | third distribution `[TBD]`
+\item \textbf{Kernels tested:} `6.18.50+rpt-rpi-2712` (Raspberry Pi OS, Debian 13 trixie) ; `6.8.0-1064-raspi` (Ubuntu Server 24.04.5 LTS)
 \end{itemize}
 It provides exactly the following features:
 \begin{enumerate}
@@ -172,15 +172,14 @@ It provides exactly the following features:
 As discussed previously, there are existing software packages written in multiple programming languages which target a similar problem space to rs1wire.
 The following subsections summarize the relevant work, organized by programming language and approach which illustrates the gap rs1wire aims to fill.
 
-\subsection{Python}
+\subsection{Python}\label{sec:related_python}
 
 \textbf{w1thermsensor}
 
-The most widely used Python library for this task is w1thermsensor by Timo Furrer, whose latest release on the Python Package Index (PyPI) is version 2.3.0, published September 27, 2023 \cite{w1thermsensor}.
-It is the de facto standard and is packaged in Raspberry Pi OS [VERIFY - cite it].
+A popular Python library for this task is w1thermsensor by Timo Furrer, with 513 stars and 116 forks on GitHub; its latest release on the Python Package Index (PyPI) is version 2.3.0, published September 27, 2023 \cite{w1thermsensor}.
 It reads each sensor's `w1\_slave` file independently, using blocking file input/output (I/O).
-No released version uses `therm\_bulk\_read` [VERIFY: verified by grepping tagged releases; still need to cite the version tags checked], and the documented multi-sensor pattern is a sequential loop of `get\_temperature()` calls.
-Its CRC checking is implemented correctly, so the gap is the missing bulk path, not carelessness.
+No released version uses `therm\_bulk\_read` \cite{w1thermsensor_tags}, and the documented multi-sensor pattern is a sequential loop of `get\_temperature()` calls.
+It relies on the kernel's CRC verdict (`crc=YES`) and additionally rejects all-zero scratchpad reads \cite{w1thermsensor_core_v230}, so the gap is the missing bulk path, not careless validation.
 The library also ships an `AsyncW1ThermSensor` class, but concurrency does not help on a single bus because of the kernel's bus mutex (Section~\ref{sec:w1}).
 
 \textbf{w1thermsensor PR \#120}
@@ -198,7 +197,7 @@ However, it does not enforce freshness.
 Calling `read\_temperatures()` without a trigger silently performs sequential per-sensor conversions, and reading long after a trigger silently returns trigger-time values.
 Reading some sensors and then calling `read\_temperatures()` silently mixes stale bulk values with fresh ones.
 Every failure, whether a missing sensor, a CRC error, an unreadable file, or a power-on value, returns `None`, and trigger failures are only printed.
-When a `temperature` read is invalid or equals `85000`, the library falls back to `w1\_slave`; per the kernel source, that second access starts a fresh conversion, silently adding approximately one conversion time [VERIFY - grab kernel source w1\_therm.c line numbers to cite].
+When a `temperature` read is invalid or equals `85000`, the library falls back to `w1\_slave`; per the kernel source, that second access starts a fresh conversion, silently adding approximately one conversion time \cite{rpi_linux_w1_therm_c}.
 It also treats every `85000` as a power-on reset, which discards genuine 85~$^\circ$C readings.
 %[VERIFY doublecheck this] Requires Python 3.10+ in practice despite README claiming 3.7+ (PEP 604 annotations)
 The project is small and new, with 3 commits and 0 stars.
@@ -224,9 +223,9 @@ The Rust embedded community likewise frames 1-Wire as a bit-banging hardware abs
 
 \textbf{w1\_therm\_reader}
 
-w1\_therm\_reader by gaetronik (version 0.1.0, September 1, 2019) is the only Rust crate found that reads the kernel's `w1\_slave` file \cite{w1_therm_reader}.
+w1\_therm\_reader by gaetronik (version 0.1.1; first released September 1, 2019) is the only Rust crate found that reads the kernel's `w1\_slave` file \cite{w1_therm_reader}.
 Its parser calls `temp.parse().unwrap()`, so a malformed `t=` line panics despite the function's `io::Result` return type.
-Its CRC check only inspects the kernel's `crc=YES` string and never recomputes the CRC.
+Like w1thermsensor, it relies on the kernel's `crc=YES` verdict rather than recomputing the CRC.
 Its README example references a nonexistent function.
 It provides no discovery, bulk reads, resolution or conv\_time configuration, or 85~$^\circ$C handling, and its sysfs root is hardcoded.
 It is built on nom 5, has been dormant since its release apart from a 2026 dependency bump, and has 0 stars.
@@ -280,7 +279,7 @@ The 1-wire protocol is a simple, low-cost, single-master, multi-slave communicat
 Devices can be powered externally (approach used in this work) or by parasite power from the data line.
 The master initiates all communication on the bus and controls the timing of all transactions.
 A transaction begins with a reset pulse from the master, followed by a presence pulse from the slave(s).
-Bits are sent in time slots on the order of tens of microseconds, with the master and slaves sampling at fixed offsets meaning that timing errors can easily corrupt bits.
+Bits are sent in time slots on the order of tens of microseconds, with the master and slaves sampling at fixed offsets meaning that timing errors can easily corrupt bits \cite{Analog_Devices_1w_software}.
 Each 1-Wire device has a unique 64-bit Read Only Memory (ROM) ID comprised of an 8 bit family code, a 48-bit serial number, and an 8-bit CRC \cite{Analog_Devices_1w}.
 Software (bit-banged) masters are common, but the precise timing of the protocol is difficult to perform correctly in spaces where the software isn't in total control of the hardware \cite{Analog_Devices_1w_software}.
 \subsection{DS18B20}
@@ -306,10 +305,10 @@ As stated by the manufacturer, the following are qualities of the sensor.
 \subsection{Linux w1 subsystem}\label{sec:w1}
 
 On Linux, 1-Wire support is split between a bus master driver and slave drivers.
-On the Raspberry Pi the bus master is `w1-gpio`, which bit-bangs a GPIO pin from kernel space and is enabled by adding `dtoverlay=w1-gpio` to `/boot/firmware/config.txt` (GPIO4 by default, or another pin via `gpiopin=`) `[VERIFY + cite RPi config docs]`.
+On the Raspberry Pi the bus master is `w1-gpio`, which bit-bangs a GPIO pin from kernel space and is enabled by adding `dtoverlay=w1-gpio` to `/boot/firmware/config.txt` (GPIO4 by default, or another pin via `gpiopin=`) \cite{rpi_config_txt, rpi_overlays_readme}.
 Temperature sensors are handled by the `w1\_therm` slave driver \cite{kernel_w1_therm_docs}.
 Both drivers expose their devices as directories and files in sysfs (Fig.~\ref{fig:w1_sysfs}).
-Each bus master appears as `/sys/bus/w1/devices/w1\_bus\_masterN/`, which lists the devices found on the bus in `w1\_master\_slaves` and holds the `therm\_bulk\_read` control file.
+Each bus master appears as `/sys/bus/w1/devices/w1\_bus\_masterN/`, which lists the devices found on the bus in `w1\_master\_slaves` \cite{kernel_w1_generic_docs} and holds the `therm\_bulk\_read` control file \cite{kernel_w1_therm_docs}.
 Each sensor appears as `/sys/bus/w1/devices/28-xxxxxxxxxxxx/`, named after its family code and serial number, with files including `w1\_slave`, `temperature`, `resolution`, and `conv\_time` \cite{kernel_w1_therm_abi}.
 
 \begin{figure}[htbp]
@@ -328,37 +327,37 @@ $ cat /sys/bus/w1/devices/28-xxxxxxxxxxxx/w1_slave
 \end{verbatim}
 }
 \noindent
-The first line holds the 9 scratchpad bytes, the CRC the kernel computed over the first eight, and its verdict (`YES` or `NO`); the second repeats the last scratchpad that passed the CRC check, which is not necessarily the current one, and gives the temperature in millidegrees Celsius (here 23.125~$^\circ$C).
+The first line holds the 9 scratchpad bytes, the CRC the kernel computed over the first eight, and its verdict (`YES` or `NO`); the second repeats the last scratchpad that passed the CRC check, which is not necessarily the current one, and gives the temperature in millidegrees Celsius (here 23.125~$^\circ$C) \cite{rpi_linux_w1_therm_c}.
 With no bulk result pending, reading `w1\_slave` or `temperature` starts a conversion on that sensor alone and blocks for approximately its `conv\_time` \cite{kernel_w1_therm_abi}.
-A failed read returns an empty file rather than an error code.
+A failed read returns an empty file rather than an error code \cite{rpi_linux_w1_therm_c}.
 
 Bulk conversion is controlled per bus master through `therm\_bulk\_read`.
-Writing `trigger` sends Convert T to every sensor on the bus \cite{kernel_w1_therm_docs}, and the write returns only after the kernel has slept for the longest `conv\_time` on the bus (from `w1\_therm.c`, rpi-6.18.y) `[VERIFY line refs]`.
+Writing `trigger` sends Convert T to every sensor on the bus \cite{kernel_w1_therm_docs}, and the write returns only after the kernel has slept for the longest `conv\_time` on the bus \cite{rpi_linux_w1_therm_c}.
 Reading it returns `-1` while a conversion is in progress, `1` when it is complete but some results are unread, and `0` when nothing is pending \cite{kernel_w1_therm_docs, kernel_w1_therm_abi}.
-By default it is mode 0644, owned by root, so unprivileged users cannot trigger a conversion.
-The trigger sets a pending-result flag on each sensor; the next read of `w1\_slave` or `temperature` returns that result and clears the flag, while a read with no flag set starts a fresh conversion (`w1\_slave\_show` and `temperature\_show`, rpi-6.18.y).
+By default it is mode 0644, owned by root, so unprivileged users cannot trigger a conversion \cite{rpi_linux_w1_therm_c}.
+The trigger sets a pending-result flag on each sensor; the next read of `w1\_slave` or `temperature` returns that result and clears the flag, while a read with no flag set starts a fresh conversion (`w1\_slave\_show` and `temperature\_show` \cite{rpi_linux_w1_therm_c}).
 The flag never expires, so a late read silently returns the trigger-time value, even hours later \cite{kernel_w1_therm_abi}, and a second read of the same sensor silently costs a new full conversion.
 
 Concurrency cannot replace bulk conversion either.
-On an externally powered bus (no strong pull-up), the rpi-6.18.y kernel holds the bus mutex through the conversion sleep, so threads or asyncio issuing per-sensor conversions on one bus still run one after another; with a strong pull-up the mutex is released before sleeping `[VERIFY on hardware: async vs. sequential timing]`.
-
+On an externally powered bus (no strong pull-up), the rpi-6.18.y kernel holds the bus mutex through the conversion sleep, so threads or asyncio issuing per-sensor conversions on one bus still run one after another; with a strong pull-up the mutex is released before sleeping \cite{rpi_linux_w1_therm_c}.
+Our measurements confirm this on both tested kernels: the median wall-clock times of `w1thermsensor-async` and `w1thermsensor-seq` differ by at most 0.3~ms at every sensor count (Table~\ref{tab:wall}).
 \subsection{Userspace timing on Linux}
 
 Bit-banging 1-Wire from a userspace program on Linux is unreliable because the scheduler can delay the program at any moment.
-On a Raspberry Pi 3 and a BeagleBone, worst-case GPIO latency measured approximately 147--160~$\mu$s from userspace versus 67--76~$\mu$s from kernel space \cite{adam2021performance} `[VERIFY figures]`.
+On a Raspberry Pi 3 and a BeagleBone AI running PREEMPT\_RT kernels, maximum GPIO response latency measured approximately 142--147~$\mu$s from userspace versus 67--72~$\mu$s from kernel space \cite{adam2021performance}.
 PREEMPT\_RT brings jitter below approximately 50~$\mu$s \cite{adam2021real}, but even real-time (RT) Linux shows tens of microseconds of jitter, and a recent preprint reports that sub-microsecond response requires interrupt isolation \cite{zhou2025towards}.
 Real-time tuning on Linux also requires isolating CPU cores (`isolcpus`), setting interrupt request (IRQ) affinity, and tickless operation \cite{madden2019challenges}.
 Because 1-Wire time slots last tens of microseconds \cite{Analog_Devices_1w_software}, these latencies are on the same order as the slot timing.
-The kernel's `w1-gpio` driver also bit-bangs, so running in kernel space reduces the problem but does not eliminate it, and rs1wire inherits whatever timing errors remain.
+The kernel's `w1-gpio` driver also bit-bangs \cite{rpi_linux_w1gpio_poll}, so running in kernel space reduces the problem but does not eliminate it, and rs1wire inherits whatever timing errors remain.
 
 \subsection{Raspberry Pi 5 and RP1}
 
 The Raspberry Pi 5 changes how GPIO is wired, and little peer-reviewed work covers it yet, so this subsection relies on primary sources: Raspberry Pi announcements and GitHub issues, pull requests, and repositories.
 GPIO has moved off the system on a chip (SoC) to the RP1 I/O controller, which is connected over Peripheral Component Interconnect Express (PCIe), so it inherently has higher latency than GPIO on the SoC itself \cite{upton_rp1}.
 Most operations through PIOLib, Raspberry Pi's userspace library for the RP1's programmable I/O, take at least 10~$\mu$s \cite{elwell_piolib}.
-Libraries that access GPIO registers directly, such as pigpio and RPi.GPIO, broke on the Pi 5 \cite{pigpio_issue589}, and in some kernel paths RP1 registers are accessed through a firmware mailbox \cite{rpi_linux_pr6470} `[VERIFY context]`.
-Earlier kernels also had a w1-gpio instability on the Pi 5 that was fixed from kernel 6.6.28 onward `[VERIFY: replace forum source with kernel commit/changelog]`.
-% [VERIFY] ~1 us direct-write figure from RP1 datasheet before quoting
+Libraries that access GPIO registers directly, such as pigpio and RPi.GPIO, broke on the Pi 5 \cite{pigpio_issue589}, and RP1's PIO registers, apart from its data FIFOs, cannot be reached over PCIe, so the kernel proxies PIO access through the RP1 firmware over a mailbox \cite{rpi_linux_pr6470}.
+Earlier kernels also mis-sampled 1-Wire bits on the Pi 5, because the PCIe link to RP1 drops into a low-power state when idle and delays GPIO accesses by up to 8~$\mu$s; Raspberry Pi fixed this in March 2024 (rpi-6.6.y, kernel 6.6.20) by having `w1-gpio` issue dummy reads while it waits \cite{rpi_linux_w1gpio_poll}.
+RP1's documentation gives a PCIe link latency of typically 1~$\mu$s, with reads costing at least two link traversals and wakes from link power-saving states adding approximately 2--5~$\mu$s \cite{rp1_peripherals_datasheet}.
 % Open note: Raspberry Pi docs inconsistent on PCIe generation (Gen 2 x4 vs. Gen 3); avoid stating it or cite carefully
 
 Fig.~\ref{fig:rpi5_pinout} shows the Raspberry Pi 5's 40-pin J8 GPIO header, where external hardware such as the 1-Wire bus connects to the board \cite{galindo2024rpi5pinout}.
@@ -392,23 +391,23 @@ It defaults to `/sys/bus/w1/devices`, but `W1::with\_root()` accepts any directo
 From it, `bus\_masters()` and `bus(name)` return bus handles, and `sensors()` and `sensor(id)` find DS18B20s across all buses.
 A missing root, or one with no bus masters, is reported as the `w1-gpio` module not being loaded.
 
-A `BusMaster` discovers its sensors from the kernel's `w1\_master\_slaves` list, keeping only family `0x28`.
+A `BusMaster` discovers its sensors from the kernel's `w1\_master\_slaves` list, keeping only family `0x28` \cite{ds18b20_datasheet}.
 It also owns the bulk path: `bulk\_status()` maps the `therm\_bulk\_read` values `-1`, `1`, and `0` to an enum, and `bulk\_convert()` writes `trigger` and returns a `BulkConversion` handle (Section~\ref{sec:stale}).
 `discard\_pending()` clears results left behind by another process.
 
 A `Sensor` performs individual reads through `read()`, or `read\_with()` to change the 85~$^\circ$C policy, and refuses to read while a bulk result is pending.
 It also gets and sets `resolution` and `conv\_time`.
-These writes require root, and the resolution lives in sensor RAM, since saving it to EEPROM is not supported; changing it also resets any `conv\_time` override.
+These writes require root \cite{rpi_linux_w1_therm_c}, and the resolution lives in sensor RAM \cite{ds18b20_datasheet}, since saving it to EEPROM is not supported; changing it also resets any `conv\_time` override \cite{rpi_linux_w1_therm_c}.
 
 The value types encode the kernel's rules so that invalid input cannot be expressed.
 `DeviceId` is parsed strictly from the kernel's `28-xxxxxxxxxxxx` name, and `Temperature` stores integer millidegrees exactly as reported, with no floating-point rounding until the caller asks for degrees.
 `Resolution` is a four-variant enum covering 9 to 12 bits.
-`ConvTime` is `DEFAULT`, `MEASURE` (the kernel times a real conversion), or a fixed number of milliseconds of at least 2, since the kernel reserves 0 and 1 for the first two.
+`ConvTime` is `DEFAULT`, `MEASURE` (the kernel times a real conversion), or a fixed number of milliseconds of at least 2, since the kernel reserves 0 and 1 for the first two \cite{rpi_linux_w1_therm_c}.
 
 \subsection{Stale-read prevention (core contribution; candidate figure: state diagram)}\label{sec:stale}
 
 The kernel's bulk-read interface leaves freshness entirely to the caller.
-After a `trigger`, each sensor holds a pending result that is returned by its next read, whenever that read happens, and is then cleared \cite{kernel_w1_therm_abi}.
+After a `trigger`, each sensor holds a pending result that is returned by its next read, whenever that read happens, and is then cleared \cite{kernel_w1_therm_abi, rpi_linux_w1_therm_c}.
 Two hazards follow.
 A read made long after the trigger silently returns the trigger-time value, and a second read of the same sensor silently starts a fresh single-sensor conversion, costing a full conversion time. rs1wire addresses both by tying every bulk result to the one conversion that produced it.
 `bulk\_convert()` does not return temperatures directly; it returns a `BulkConversion` handle, and the only way to obtain a bulk result is through that handle.
@@ -430,8 +429,8 @@ The `BulkConversion` mutably borrows its `BusMaster`, so Rust's borrow checker a
 The remaining hazards depend on which sensor is requested and on elapsed time, so they cannot be expressed in types and are instead checked at runtime when `read(id)` is called.
 Each refusal is an `Error::StaleBulkRead` carrying a `StaleReason` that names the specific hazard.
 `AlreadyRead` rejects a second read of a sensor, which the kernel would otherwise serve with a new conversion.
-`Expired` rejects any read made later than `max\_age` after the conversion completed.
-Because the kernel has no expiry of its own, this window is a policy of the crate rather than a physical limit; it defaults to 1~s and is measured from the moment the `trigger` write returns, which is when the kernel marks results ready.
+`Expired` rejects any read made at or after `max\_age` from when the conversion completed.
+Because the kernel has no expiry of its own, this window is a policy of the crate rather than a physical limit; it defaults to 1~s and is measured from the moment the `trigger` write returns, which is when the kernel marks results ready \cite{rpi_linux_w1_therm_c}.
 `NotInConversion` rejects a sensor that was not on the bus when the conversion began, using the sensor list taken from `w1\_master\_slaves` just before the trigger.
 
 Results that are never requested also need handling, because the kernel would otherwise keep them and hand them to some later, unrelated read.
@@ -448,19 +447,19 @@ This race is a limitation of the sysfs interface, which offers no locking, and i
 \subsection{Integrity checks}
 
 Every temperature rs1wire returns, from individual and bulk reads alike, comes from the sensor's `w1\_slave` file.
-Unlike `temperature`, which holds only the final value, `w1\_slave` includes the nine raw scratchpad bytes and the kernel's CRC verdict, which makes the following checks possible. w1-therm-api, by contrast, reads bulk results from `temperature` and has nothing to check them against.
+Unlike `temperature`, which holds only the final value, `w1\_slave` includes the nine raw scratchpad bytes and the kernel's CRC verdict, which makes the following checks possible. w1-therm-api, by contrast, reads bulk results from `temperature` and has nothing to check them against \cite{w1_therm_api}.
 
-When the kernel's own read fails (a bus error, a CRC failure while fetching a bulk result, or an unresponsive sensor), it returns an empty file rather than an error code. rs1wire reports this as `ReadFailed`, or as `ConversionInProgress` if another process is mid-conversion.
+When the kernel's own read fails (a bus error, a CRC failure, or an unresponsive sensor), it returns an empty file rather than an error code \cite{rpi_linux_w1_therm_c}. rs1wire reports this as `ReadFailed`, or as `ConversionInProgress` if another process is mid-conversion.
 Non-empty content is parsed strictly, and anything unexpected is a `Parse` error rather than a panic.
 The second line's bytes belong to the last scratchpad that passed CRC, not necessarily the current one, so they are checked only for shape.
 
-rs1wire then recomputes the Dallas/Maxim CRC-8 over bytes 0--7 instead of trusting the kernel.
+rs1wire then recomputes the Dallas/Maxim CRC-8 \cite{ds18b20_datasheet} over bytes 0--7 instead of trusting the kernel.
 A mismatch with byte 8, a kernel `NO`, or a kernel CRC that differs from the recomputed one is reported as `CrcMismatch`, so the two calculations can never disagree silently.
 An all-zero scratchpad passes CRC-8 but means nothing drove the bus, so it is caught first as `ReadFailed`.
 The reported temperature is the kernel's `t=` conversion of these CRC-checked bytes; rs1wire verifies the bytes but does not decode the temperature itself.
 
 Finally, the DS18B20 reads 85~$^\circ$C after power-on until its first conversion completes \cite{ds18b20_datasheet}, so an 85~$^\circ$C reading usually means lost power or an early read, yet is indistinguishable from a genuine one.
-By default (`PowerOnResetPolicy::Reject`) rs1wire returns `PowerOnReset`, and its documentation states that this discards genuine 85~$^\circ$C readings; applications that need them can opt in with `PowerOnResetPolicy::Accept`. w1-therm-api makes the same trade-off silently, returning `None`.
+By default (`PowerOnResetPolicy::Reject`) rs1wire returns `PowerOnReset`, and its documentation states that this discards genuine 85~$^\circ$C readings; applications that need them can opt in with `PowerOnResetPolicy::Accept`. w1-therm-api makes the same trade-off silently, returning `None` \cite{w1_therm_api}.
 
 % \begin{itemize}
 % \item CRC: recompute Dallas/Maxim CRC-8 over scratchpad bytes 0-7; error if it differs from byte 8, if kernel says `NO`, or if kernel's printed CRC differs from the recomputed one (`CrcMismatch`)
@@ -479,47 +478,47 @@ Table~\ref{tab:errors} lists every error variant, the condition that produces it
 \label{tab:errors}
 \begin{center}
 \footnotesize
-\begin{tabular}{|p{2.6cm}|p{2.9cm}|p{2.0cm}|}
+\begin{tabular}{|p{2.8cm}|p{2.9cm}|p{1.9cm}|}
 \hline
 \textbf{Variant} & \textbf{Cause / signal} & \textbf{Caller action} \\
 \hline
 \rowcolor{errsetup} \multicolumn{3}{|l|}{\textit{Setup and discovery}} \\
 \hline
-\rowcolor{errsetup} `ModuleNotLoaded` & -- & -- \\
+\rowcolor{errsetup} `ModuleNotLoaded` & No sysfs root or bus masters, or no `w1\_slave` & Enable overlay, reboot \\
 \hline
-\rowcolor{errsetup} `BusNotFound` & -- & -- \\
+\rowcolor{errsetup} `BusNotFound` & Unknown bus name & Use `bus\_masters()` \\
 \hline
-\rowcolor{errsetup} `DeviceNotFound` & -- & -- \\
+\rowcolor{errsetup} `DeviceNotFound` & Unknown or missing sensor & Check wiring \\
 \hline
-\rowcolor{errsetup} `BulkReadUnsupported` & -- & -- \\
+\rowcolor{errsetup} `BulkReadUnsupported` & No `therm\_bulk\_read` & Read individually \\
 \hline
 \rowcolor{errread} \multicolumn{3}{|l|}{\textit{Reading and data integrity}} \\
 \hline
-\rowcolor{errread} `ReadFailed` & -- & -- \\
+\rowcolor{errread} `ReadFailed` & Empty `w1\_slave` or all-zero scratchpad & Retry \\
 \hline
-\rowcolor{errread} `CrcMismatch` & -- & -- \\
+\rowcolor{errread} `CrcMismatch` & CRC-8 disagrees with byte 8 or kernel & Retry \\
 \hline
-\rowcolor{errread} `PowerOnReset` & -- & -- \\
+\rowcolor{errread} `PowerOnReset` & 85~$^\circ$C under `Reject` & Retry, or `Accept` \\
 \hline
-\rowcolor{errread} `Parse` & -- & -- \\
+\rowcolor{errread} `Parse` & Unexpected format & Report \\
 \hline
 \rowcolor{errbulk} \multicolumn{3}{|l|}{\textit{Bulk-read coordination}} \\
 \hline
-\rowcolor{errbulk} `ConversionInProgress` & -- & -- \\
+\rowcolor{errbulk} `ConversionInProgress` & Bulk status `-1` & Wait, retry \\
 \hline
-\rowcolor{errbulk} `StaleBulkRead`: & -- & -- \\
+\rowcolor{errbulk} `StaleBulkRead`: & Possibly stale value & See reason \\
 \hline
-\rowcolor{errbulk} \hspace{0.8em}`AlreadyRead` & -- & -- \\
+\rowcolor{errbulk} \hspace{0.8em}`AlreadyRead` & Sensor already read & New conversion \\
 \hline
-\rowcolor{errbulk} \hspace{0.8em}`Expired` & -- & -- \\
+\rowcolor{errbulk} \hspace{0.8em}`Expired` & Age $\geq$ `max\_age` (1~s) & New conversion \\
 \hline
-\rowcolor{errbulk} \hspace{0.8em}`NotInConversion` & -- & -- \\
+\rowcolor{errbulk} \hspace{0.8em}`NotInConversion` & Sensor absent at trigger & New conversion \\
 \hline
-\rowcolor{errbulk} \hspace{0.8em}`BulkPending` & -- & -- \\
+\rowcolor{errbulk} \hspace{0.8em}`BulkPending` & Bulk status `1` & `discard\_pending()` \\
 \hline
 \rowcolor{errother} \multicolumn{3}{|l|}{\textit{Other}} \\
 \hline
-\rowcolor{errother} `Io` & -- & -- \\
+\rowcolor{errother} `Io` & Other I/O, e.g.\ write without root & Grant access \\
 \hline
 \end{tabular}
 \end{center}
@@ -531,7 +530,7 @@ All parsing of kernel output lives in pure functions with no I/O, which keeps it
 The parser accepts only the exact format the kernel prints: two lines, exactly nine two-digit hex bytes, a `YES` or `NO` verdict, and plain decimal integers.
 Anything else, including `+` signs, overflowing values, extra lines, or wrong byte counts, is returned as a `Parse` error carrying a truncated copy of the offending input, so malformed sysfs content can never cause a panic.
 
-\subsection{Correctness testing}
+\subsection{Correctness testing}\label{sec:testing}
 
 Because the sysfs root is configurable, the 46 unit tests run against fixture directory trees instead of hardware.
 They cover discovery across multiple buses, empty buses, and foreign device families; every CRC and read-failure path; the power-on reset policy; each bulk-read refusal; and configuration reads and writes.
@@ -543,7 +542,7 @@ That behavior is checked on hardware by `examples/smoke.rs`, and the error rate 
 
 All measurements use a Raspberry Pi 5 (1~GB) with ten DS18B20 waterproof probes on a single `w1-gpio` bus (Figs.~\ref{fig:setup} and~\ref{fig:circuit}).
 The sensors are externally powered rather than parasite-powered and share one 4.7~k$\Omega$ pull-up resistor.
-The bus is enabled with the `w1-gpio` device tree overlay in `/boot/firmware/config.txt` on GPIO pin 4, and sensors run at 12-bit resolution with the kernel's default `conv\_time`. 
+The bus is enabled with the `w1-gpio` device tree overlay in `/boot/firmware/config.txt` on GPIO pin 4 \cite{rpi_config_txt, rpi_overlays_readme}, and sensors run at 12-bit resolution with the kernel's default `conv\_time`. 
 
 \begin{figure}[!ht]
   \centering
@@ -564,7 +563,7 @@ The bus is enabled with the `w1-gpio` device tree overlay in `/boot/firmware/con
   \label{fig:circuit}
 \end{figure*}
 
-The primary software environment is Raspberry Pi OS (Debian 13 ``trixie'') with kernel `6.18.50+rpt-rpi-2712`; a second and third distribution tested on the same board are `[TBD]` and `[TBD]`.
+The primary software environment is Raspberry Pi OS (Debian 13 ``trixie'') with kernel `6.18.50+rpt-rpi-2712`; the second, tested on the same board, is Ubuntu Server 24.04.5 LTS with kernel `6.8.0-1064-raspi`.
 The Python baselines are w1thermsensor 2.3.0 and w1-therm-api 0.1.0 under Python 3.13.5, and rs1wire is a release build from rustc 1.99.0 (b940084d7 2026-09-28). 
 Since `therm\_bulk\_read` is writable only by root by default, a udev rule grants the benchmark user's group write access so that bulk methods run unprivileged. 
 Every row of the benchmark output records the kernel, OS, library versions and source commit, resolution, and `conv\_time`, so each result can be traced to its exact environment.
@@ -584,7 +583,7 @@ Every row of the benchmark output records the kernel, OS, library versions and s
 
 \subsection{Experimental design}
 
-Table~\ref{tab:methods} lists the benchmarked methods. 
+Table~\ref{tab:methods} lists the benchmarked methods, each using its library's public API \cite{w1thermsensor, w1_therm_api}. 
 Each library is run both sequentially and, where it supports it, in bulk. 
 The same CSV file is written to for all methods to ensure that results are interpretable regardless of the tool or language used.
 \begin{table}[!ht]
@@ -614,7 +613,7 @@ The same CSV file is written to for all methods to ensure that results are inter
 \end{table}
 
 The methods are chosen in pairs so that each comparison changes as little as possible. 
-Comparing w1-therm-api's sequential and bulk methods isolates the effect of bulk conversion within a single codebase, while comparing w1thermsensor's sequential reads against either bulk method shows the same effect against the de facto standard library. 
+Comparing w1-therm-api's sequential and bulk methods isolates the effect of bulk conversion within a single codebase, while comparing w1thermsensor's sequential reads against either bulk method shows the same effect against a popular existing library. 
 With the architecture held fixed, w1-therm-api-bulk against rs1wire-bulk isolates the language and library effect, and the three sequential methods compare per-call overhead across libraries when every read pays a full conversion. 
 Comparing w1thermsensor's asynchronous method with its sequential method and with the bulk methods tests whether concurrency alone can close the gap; the bus mutex described in Section~\ref{sec:w1} predicts that it cannot on an externally powered bus.
 
@@ -622,7 +621,7 @@ Each method is measured at fixed sensor counts of $N = 1, 2, 5,$ and $10$, using
 Within each trial, every (method, $N$) cell runs in a seeded random order, and the seed and actual run order are recorded so that slow drift is spread across methods rather than aligned with one. 
 One unrecorded warmup trial precedes the recorded ones, and `run\_all.sh` alternates harness blocks in the order Python, Rust, Rust, Python, with 15 trials per block (30 per library). 
 Since a bulk trigger converts every sensor on the bus, any results left unread after a bulk cell are drained untimed, and `therm\_bulk\_read` is checked before every cell, with any leftover result flagged in the output. 
-With the full bus present, the kernel's periodic bus search is disabled for the run and restored on exit, so a search cycle cannot hold the bus mutex mid-trial. 
+With the full bus present, the kernel's periodic bus search is disabled for the run and restored on exit, so a search cycle cannot hold the bus mutex mid-trial \cite{rpi_linux_w1_c, kernel_w1_generic_docs}. 
 
 % Original bullets, kept for reference:
 % \begin{itemize}
@@ -646,12 +645,12 @@ With the full bus present, the kernel's periodic bus search is disabled for the 
 The following metrics are collected during each trial run:
 \begin{itemize}
 \item \textbf{Wall-clock time:} measured with `perf\_counter` in Python and `Instant` in Rust.
-\item \textbf{CPU time:} total process CPU time from `process\_time` (Python) and `CLOCK\_PROCESS\_CPUTIME\_ID` (Rust), split into user and system time with `getrusage`. The split is tick-sampled, so it is approximate. w1-therm-api's 5~ms polling loop counts toward its CPU time.
-\item \textbf{Phase timings:} for bulk methods, the trigger, wait, and readout phases are timed separately where possible. Because the kernel's trigger write is synchronous, w1-therm-api's trigger phase contains the whole conversion and its wait phase is near zero; rs1wire has no separate wait phase and leaves it empty.
+\item \textbf{CPU time:} total process CPU time from `process\_time` (Python) and `CLOCK\_PROCESS\_CPUTIME\_ID` (Rust), split into user and system time with `getrusage`. The split is tick-sampled, so it is approximate. w1-therm-api's 5~ms polling loop counts toward its CPU time \cite{w1_therm_api}.
+\item \textbf{Phase timings:} for bulk methods, the trigger, wait, and readout phases are timed separately where possible. Because the kernel's trigger write is synchronous \cite{rpi_linux_w1_therm_c}, w1-therm-api's trigger phase contains the whole conversion and its wait phase is near zero; rs1wire has no separate wait phase and leaves it empty.
 \item \textbf{Read outcomes:} the number of successful and failed reads, and the error type of each failure.
 \end{itemize}
 
-\subsection{Expected outcomes and threats to validity}
+\subsection{Expected outcomes and threats to validity}\label{sec:expected}
 
 The outcome for each trial has not been confirmed yet but is expected to show parity across all libraries at $N$=1; show rs1wire clearly faster than w1thermsensor-seq at $N$ \textgreater{} 1 and at least competitive with w1-therm-api-bulk. 
 w1thermsensor PR \#120 shows ~4.5x speedup from sequential to bulk for 5 sensors \cite{w1thermsensor_pr120} and will be used as a sanity check for rs1wire.
@@ -670,7 +669,7 @@ Rust and Python harnesses run as separate processes, so their cells are not inte
 \hline
 Single board, single bus, at most 10 sensors; results may not generalize to larger buses or other masters (e.g.\ DS2482 I$^2$C bridges) & None; claims are limited to the tested configuration \\
 \hline
-Bulk semantics and bus mutex behavior depend on the kernel version & Kernel version recorded with every result; behavior checked against the `rpi-6.18.y` source \\
+Bulk semantics and bus mutex behavior depend on the kernel version & Kernel version recorded with every result; behavior checked against the `rpi-6.18.y` source \cite{rpi_linux_w1_therm_c, rpi_linux_w1_c} \\
 \hline
 Room temperature drifts across runs & Seeded random cell order and alternating blocks spread drift across methods \\
 \hline
@@ -679,144 +678,289 @@ Room temperature drifts across runs & Seeded random cell order and alternating b
 \end{center}
 \end{table}
 
-\section{Proposed System \& Architecture}
-
 \section{Results}
 
+Tables~\ref{tab:wall}--\ref{tab:speedup} summarize each (OS, method, $N$) cell over its 30 recorded trials.
+Wall-clock time is reported as the median with the interquartile range (IQR) in brackets; all other timings are medians.
+For the bulk methods, Trig.\ and Read are the trigger and readout phases; the wait phase is omitted because it was effectively zero for w1-therm-api and is not separate in rs1wire (Section~\ref{sec:stale}).
+Speedup is the median sequential wall-clock time divided by the median bulk wall-clock time at the same $N$.
+No read failed in any trial. Each OS recorded 3,240 successful reads across 720 timed cells.
 
-\subsection{Figures and Tables}\label{FAT}
-\paragraph{Positioning Figures and Tables} Place figures and tables at the top and 
-bottom of columns.
-Avoid placing them in the middle of columns.
-Large 
-figures and tables may span across both columns.
-Figure captions should be 
-below the figures; table heads should appear above the tables.
-Insert 
-figures and tables after they are cited in the text.
-Use the abbreviation 
-``Fig.~\ref{fig}'', even at the beginning of a sentence.
+Fig.~\ref{fig:wall} plots the median wall-clock times from Table~\ref{tab:wall}.
+Every sequential method, including w1thermsensor's asynchronous one, grows by roughly one conversion time per sensor, while both bulk methods stay close to a single conversion time.
+Fig.~\ref{fig:cost} fits a straight line to the rs1wire medians on each system.
+Sequential polling costs approximately 801~ms per sensor on Raspberry Pi OS and 832~ms on Ubuntu, with intercepts within about 7~ms of zero, while bulk polling costs a fixed 782 and 818~ms plus 20 and 15~ms per sensor; every fit has $R^2 \geq 0.99$.
+Fits to the other libraries' medians give the same slopes to within 1~ms per sensor.
 
-Tables~\ref{tab:seq} and~\ref{tab:bulk} summarize each (method, $N$) cell over all recorded trials.
-Wall-clock time is reported as the median with the interquartile range in brackets; the other timings are medians.
-For bulk methods, Trig. and Read are the trigger and readout phases.
-Failed reads are totals across all trials.
+\begin{figure}[!t]
+  \centering
+  \subfloat[Raspberry Pi OS]{\includegraphics[width=0.85\columnwidth]{RPIOS_WallClockVsSensors.pdf}\label{fig:wall_rpi}}
+  \\
+  \subfloat[Ubuntu Server]{\includegraphics[width=0.85\columnwidth]{Ubuntu_WallClockVsSensors.pdf}\label{fig:wall_ubu}}
+  \caption{Median wall-clock time per poll by method and sensor count (Table~\ref{tab:wall}).}
+  \label{fig:wall}
+\end{figure}
 
-\begin{table}[!ht]
-\caption{Sequential Polling Results}
+\begin{figure}[!t]
+  \centering
+  \subfloat[Raspberry Pi OS]{\includegraphics[width=\columnwidth]{RPIOS_Modeled Wall Clock Time.pdf}\label{fig:cost_rpi}}
+  \\
+  \subfloat[Ubuntu Server]{\includegraphics[width=\columnwidth]{Ubuntu_Modeled Wall Clock Time.pdf}\label{fig:cost_ubu}}
+  \caption{Median wall-clock time per poll for rs1wire with linear fits (time in seconds). Sequential polling costs one full conversion per sensor; bulk polling costs one shared conversion plus a short per-sensor readout.}
+  \label{fig:cost}
+\end{figure}
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{ReadingAgeAtPollCompletion.pdf}
+  \caption{Estimated age of the oldest reading when a poll returns. Sequential age is $(N-1)/N$ of the poll's median wall-clock time; bulk age is the measured readout phase, timed from the end of the shared conversion. The horizontal line marks rs1wire's default 1~s `max\_age` window.}
+  \label{fig:age}
+\end{figure}
+
+\begin{table*}[!t]
+\caption{Wall-Clock Time per Poll (s), Median [IQR]}
 \begin{center}
 \footnotesize
-\begin{tabularx}{\columnwidth}{|c|Y|Y|Y|}
+\begin{tabularx}{\textwidth}{|l|Y|Y|Y|Y|}
 \hline
-\textbf{$N$} & \textbf{Wall (s)} & \textbf{CPU (s)} & \textbf{Failed reads} \\
+\textbf{Method} & \textbf{$N=1$} & \textbf{$N=2$} & \textbf{$N=5$} & \textbf{$N=10$} \\
 \hline
-\multicolumn{4}{|l|}{`w1thermsensor-seq`} \\
+\multicolumn{5}{|l|}{\textit{Raspberry Pi OS (Debian 13, kernel 6.18.50)}} \\
 \hline
-1 & -- & -- & -- \\
+`w1thermsensor-seq` & 0.800 [0.800, 0.812] & 1.600 [1.600, 1.612] & 4.000 [4.000, 4.012] & 8.000 [8.000, 8.000] \\
 \hline
-2 & -- & -- & -- \\
+`w1thermsensor-async` & 0.800 [0.800, 0.803] & 1.600 [1.600, 1.612] & 4.000 [4.000, 4.012] & 8.000 [8.000, 8.000] \\
 \hline
-5 & -- & -- & -- \\
+`w1-therm-api-seq` & 0.800 [0.800, 0.812] & 1.600 [1.600, 1.604] & 4.000 [4.000, 4.012] & 8.000 [8.000, 8.000] \\
 \hline
-10 & -- & -- & -- \\
+`w1-therm-api-bulk` & 0.800 [0.800, 0.800] & 0.820 [0.820, 0.820] & 0.880 [0.880, 0.892] & 0.980 [0.980, 0.980] \\
 \hline
-\multicolumn{4}{|l|}{`w1-therm-api-seq`} \\
+`rs1wire-seq` & 0.800 [0.800, 0.812] & 1.600 [1.600, 1.612] & 4.012 [4.000, 4.012] & 8.006 [8.000, 8.012] \\
 \hline
-1 & -- & -- & -- \\
+`rs1wire-bulk` & 0.800 [0.800, 0.812] & 0.820 [0.820, 0.832] & 0.892 [0.880, 0.892] & 0.980 [0.980, 0.992] \\
 \hline
-2 & -- & -- & -- \\
+\multicolumn{5}{|l|}{\textit{Ubuntu Server 24.04.5 LTS (kernel 6.8.0)}} \\
 \hline
-5 & -- & -- & -- \\
+`w1thermsensor-seq` & 0.832 [0.831, 0.832] & 1.664 [1.663, 1.664] & 4.160 [4.153, 4.160] & 8.320 [8.313, 8.320] \\
 \hline
-10 & -- & -- & -- \\
+`w1thermsensor-async` & 0.832 [0.832, 0.832] & 1.664 [1.664, 1.664] & 4.160 [4.153, 4.160] & 8.320 [8.313, 8.320] \\
 \hline
-\multicolumn{4}{|l|}{`rs1wire-seq`} \\
+`w1-therm-api-seq` & 0.832 [0.831, 0.832] & 1.664 [1.663, 1.664] & 4.160 [4.153, 4.160] & 8.320 [8.313, 8.320] \\
 \hline
-1 & -- & -- & -- \\
+`w1-therm-api-bulk` & 0.832 [0.832, 0.832] & 0.847 [0.846, 0.847] & 0.892 [0.891, 0.892] & 0.967 [0.967, 0.967] \\
 \hline
-2 & -- & -- & -- \\
+`rs1wire-seq` & 0.825 [0.825, 0.832] & 1.657 [1.657, 1.664] & 4.153 [4.153, 4.160] & 8.313 [8.313, 8.320] \\
 \hline
-5 & -- & -- & -- \\
-\hline
-10 & -- & -- & -- \\
+`rs1wire-bulk` & 0.832 [0.825, 0.832] & 0.847 [0.840, 0.847] & 0.892 [0.885, 0.892] & 0.963 [0.960, 0.967] \\
 \hline
 \end{tabularx}
-\label{tab:seq}
+\label{tab:wall}
 \end{center}
-\end{table}
+\end{table*}
 
 \begin{table}[!ht]
-\caption{Bulk Polling Results}
+\caption{CPU Time per Poll (s), Median}
 \begin{center}
 \footnotesize
 \setlength{\tabcolsep}{3pt}
-\begin{tabularx}{\columnwidth}{|c|>{\hsize=1.4\hsize}Y|>{\hsize=0.9\hsize}Y|>{\hsize=0.9\hsize}Y|>{\hsize=0.9\hsize}Y|>{\hsize=0.9\hsize}Y|}
+\begin{tabularx}{\columnwidth}{|l|Y|Y|Y|Y|}
 \hline
-\textbf{$N$} & \textbf{Wall (s)} & \textbf{Trig. (s)} & \textbf{Read (s)} & \textbf{CPU (s)} & \textbf{Failed} \\
+\textbf{Method} & \textbf{$N=1$} & \textbf{$N=2$} & \textbf{$N=5$} & \textbf{$N=10$} \\
 \hline
-\multicolumn{6}{|l|}{`w1-therm-api-bulk`} \\
+\multicolumn{5}{|l|}{\textit{Raspberry Pi OS (Debian 13, kernel 6.18.50)}} \\
 \hline
-1 & -- & -- & -- & -- & -- \\
+`w1thermsensor-seq` & 0.0201 & 0.0402 & 0.1005 & 0.2009 \\
 \hline
-2 & -- & -- & -- & -- & -- \\
+`w1thermsensor-async` & 0.0207 & 0.0423 & 0.1064 & 0.2113 \\
 \hline
-5 & -- & -- & -- & -- & -- \\
+`w1-therm-api-seq` & 0.0200 & 0.0401 & 0.1004 & 0.2009 \\
 \hline
-10 & -- & -- & -- & -- & -- \\
+`w1-therm-api-bulk` & 0.0151 & 0.0281 & 0.0671 & 0.1322 \\
 \hline
-\multicolumn{6}{|l|}{`rs1wire-bulk`} \\
+`rs1wire-seq` & 0.0200 & 0.0401 & 0.1002 & 0.2006 \\
 \hline
-1 & -- & -- & -- & -- & -- \\
+`rs1wire-bulk` & 0.0149 & 0.0279 & 0.0669 & 0.1318 \\
 \hline
-2 & -- & -- & -- & -- & -- \\
+\multicolumn{5}{|l|}{\textit{Ubuntu Server 24.04.5 LTS (kernel 6.8.0)}} \\
 \hline
-5 & -- & -- & -- & -- & -- \\
+`w1thermsensor-seq` & 0.0199 & 0.0398 & 0.0996 & 0.1992 \\
 \hline
-10 & -- & -- & -- & -- & -- \\
+`w1thermsensor-async` & 0.0205 & 0.0420 & 0.1058 & 0.2099 \\
+\hline
+`w1-therm-api-seq` & 0.0199 & 0.0398 & 0.0996 & 0.1992 \\
+\hline
+`w1-therm-api-bulk` & 0.0149 & 0.0278 & 0.0665 & 0.1310 \\
+\hline
+`rs1wire-seq` & 0.0199 & 0.0397 & 0.0994 & 0.1988 \\
+\hline
+`rs1wire-bulk` & 0.0148 & 0.0277 & 0.0662 & 0.1305 \\
 \hline
 \end{tabularx}
-\label{tab:bulk}
+\label{tab:cpu}
 \end{center}
 \end{table}
 
-\begin{figure}[htbp]
-%This would be a figure but I deleted the png \centerline{\includegraphics{fig1.png}}
-\caption{Example of a figure caption.}
-\label{fig}
-\end{figure}
+\begin{table}[!ht]
+\caption{Bulk Phase Timings (s), Median}
+\begin{center}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\columnwidth}{|l|l|Y|Y|Y|Y|}
+\hline
+\textbf{Library} & \textbf{Phase} & \textbf{$N=1$} & \textbf{$N=2$} & \textbf{$N=5$} & \textbf{$N=10$} \\
+\hline
+\multicolumn{6}{|l|}{\textit{RPi OS, kernel 6.18.50}} \\
+\hline
+`w1-therm-api` & Trig. & 0.7794 & 0.7794 & 0.7794 & 0.7793 \\
+\cline{2-6}
+ & Read & 0.0203 & 0.0403 & 0.1003 & 0.2003 \\
+\hline
+`rs1wire` & Trig. & 0.7797 & 0.7796 & 0.7915 & 0.7796 \\
+\cline{2-6}
+ & Read & 0.0204 & 0.0404 & 0.1004 & 0.2004 \\
+\hline
+\multicolumn{6}{|l|}{\textit{Ubuntu 24.04.5, kernel 6.8.0}} \\
+\hline
+`w1-therm-api` & Trig. & 0.8165 & 0.8164 & 0.8164 & 0.8164 \\
+\cline{2-6}
+ & Read & 0.0152 & 0.0302 & 0.0752 & 0.1502 \\
+\hline
+`rs1wire` & Trig. & 0.8167 & 0.8166 & 0.8166 & 0.8132 \\
+\cline{2-6}
+ & Read & 0.0152 & 0.0303 & 0.0753 & 0.1502 \\
+\hline
+\end{tabularx}
+\label{tab:phases}
+\end{center}
+\end{table}
 
-Figure Labels: Use 8 point Times New Roman for Figure labels.
-Use words 
-rather than symbols or abbreviations when writing Figure axis labels to 
-avoid confusing the reader.
-As an example, write the quantity 
-``Magnetization'', or ``Magnetization, M'', not just ``M''.
-If including 
-units in the label, present them within parentheses.
-Do not label axes only 
-with units.
-In the example, write ``Magnetization (A/m)'' or ``Magnetization 
-\{A[m(1)]\}'', not just ``A/m''. Do not label axes with a ratio of 
-quantities and units.
-For example, write ``Temperature (K)'', not 
-``Temperature/K''.
+\begin{table}[!ht]
+\caption{Speedup of Bulk over Sequential Polling}
+\begin{center}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\columnwidth}{|p{3.3cm}|Y|Y|Y|Y|}
+\hline
+\textbf{Sequential / bulk} & \textbf{$N=1$} & \textbf{$N=2$} & \textbf{$N=5$} & \textbf{$N=10$} \\
+\hline
+\multicolumn{5}{|l|}{\textit{RPi OS, kernel 6.18.50}} \\
+\hline
+`w1thermsensor-seq` / `rs1wire-bulk` & 1.00 & 1.95 & 4.48 & 8.16 \\
+\hline
+`w1-therm-api-seq` / `w1-therm-api-bulk` & 1.00 & 1.95 & 4.55 & 8.16 \\
+\hline
+`rs1wire-seq` / `rs1wire-bulk` & 1.00 & 1.95 & 4.50 & 8.17 \\
+\hline
+\multicolumn{5}{|l|}{\textit{Ubuntu 24.04.5, kernel 6.8.0}} \\
+\hline
+`w1thermsensor-seq` / `rs1wire-bulk` & 1.00 & 1.96 & 4.66 & 8.64 \\
+\hline
+`w1-therm-api-seq` / `w1-therm-api-bulk` & 1.00 & 1.96 & 4.66 & 8.61 \\
+\hline
+`rs1wire-seq` / `rs1wire-bulk` & 0.99 & 1.96 & 4.66 & 8.63 \\
+\hline
+\end{tabularx}
+\label{tab:speedup}
+\end{center}
+\end{table}
 
 
 \section{Discussion}
 
+The results match the outcomes anticipated in Section~\ref{sec:expected}: all methods are at parity for a single sensor, and beyond one sensor rs1wire's bulk path is substantially faster than sequential polling and competitive with w1-therm-api's bulk path.
+The subsections below interpret these results and their limits.
+
+\subsection{Bulk conversion determines performance}
+
+At $N=1$ every method costs one conversion, and the speedup of bulk over sequential polling is 0.99 to 1.00 (Table~\ref{tab:speedup}), so for a single sensor neither the library nor the read architecture makes a practical difference.
+Beyond one sensor the methods separate by architecture rather than by library or language.
+All three sequential methods, and w1thermsensor's asynchronous method, pay one conversion per sensor, whereas both bulk methods pay for one shared conversion and then a short readout per sensor.
+At $N=10$ bulk polling was 8.16 to 8.17 times faster on Raspberry Pi OS and 8.61 to 8.64 times faster on Ubuntu, whichever pair of methods is compared.
+
+The linear fits in Fig.~\ref{fig:cost} account for these figures.
+A sequential read is a conversion followed by a readout, and the fitted sequential cost per sensor matches the sum of the two bulk phases measured separately (Table~\ref{tab:phases}): $779 + 20 = 799$~ms against a fitted 801~ms on Raspberry Pi OS, and $816 + 15 = 831$~ms against 832~ms on Ubuntu.
+The fits predict speedups of 8.14 and 8.62 at $N=10$, within 0.03 of the measured values, and imply that the speedup approaches the ratio of the two slopes, roughly 40 on Raspberry Pi OS and 57 on Ubuntu, as the bus grows.
+The advantage of bulk reads should therefore keep growing beyond ten sensors, although larger buses were not measured.
+The measured effect also agrees with the informal figures reported in w1thermsensor PR \#120, whose author measured a 5-sensor speedup of approximately 4.5 \cite{w1thermsensor_pr120}, against 4.48 to 4.55 measured here at $N=5$ on Raspberry Pi OS.
+
+The two kernels differ in how long the same conversion takes.
+With the same 750~ms `conv\_time` on both systems, the trigger phase took about 779~ms on Raspberry Pi OS and 816~ms on Ubuntu, while a per-sensor readout took 20~ms and 15~ms respectively.
+These differences come from the kernel builds rather than the libraries, since every library shows them equally, and they explain why Ubuntu's sequential polls are slower but its bulk speedups slightly larger.
+
+Concurrency does not substitute for bulk conversion.
+As the kernel source predicts (Section~\ref{sec:w1}), w1thermsensor's asynchronous method matched its sequential method to within 0.3~ms at every sensor count on both kernels, while using slightly more CPU time (Table~\ref{tab:cpu}).
+Bulk polling also reduced CPU time by about a third at $N=10$, from 0.20 to 0.13~s per poll, because a bulk readout costs less CPU time per sensor than a sequential read (approximately 13 versus 20~ms).
+Nearly all of this CPU time was recorded as system time, which suggests it is spent in the kernel driving the bus rather than in either library; because the user and system split is tick-sampled, this should be read as indicative only.
+
+\subsection{Library and language effects}
+
+With the architecture held fixed, the choice of library made no measurable difference.
+rs1wire-bulk and w1-therm-api-bulk had the same readout phase to within 0.1~ms (Table~\ref{tab:phases}) and the same CPU time to within 0.5~ms, and their median wall-clock times differed by at most 0.4~ms, except at $N=5$ on Raspberry Pi OS, where rs1wire's median was 12~ms higher.
+Per-trial wall-clock times are not continuous: they fall on discrete steps of 12~ms on Raspberry Pi OS and approximately 7~ms on Ubuntu, and the two bulk methods never differed by more than one step in their medians.
+The direction of the difference also changes between the two systems: rs1wire's mean wall-clock time was 2.7 to 4.9~ms above w1-therm-api's on Raspberry Pi OS but 1.2 to 1.7~ms below it on Ubuntu.
+Overhead from rs1wire's checks would add time on both systems, so these differences most likely reflect where each trial falls relative to the kernel's timing steps rather than any cost of the library.
+The three sequential methods likewise agree to within one step at every sensor count (Table~\ref{tab:wall}).
+
+This confirms that language speed is not a performance factor for this workload.
+As noted in Section~\ref{sec:related_python}, the conversion time dominates, and the remaining per-sensor cost is spent in the kernel rather than in the calling program.
+rs1wire performs an extra status read before each individual read, tracks every sensor in a bulk handle, and recomputes the CRC on every read, yet none of this is visible in the measurements.
+The case for rs1wire therefore rests on its guarantees rather than on speed.
+
+\subsection{Correctness without a performance cost}
+
+The benchmark itself shows the hazard that rs1wire's API is designed to prevent.
+The w1-therm-api-seq method is not a separate API: it is w1-therm-api's bulk read function called without a preceding trigger, which the library accepts silently and serves with one full conversion per sensor (Section~\ref{sec:related_python}).
+At $N=10$ that mistake costs 8.0~s per poll instead of 1.0~s, and the caller receives no indication that the bulk path was not used.
+In rs1wire the same mistake cannot be expressed, because bulk results are reachable only through the `BulkConversion` handle returned by a trigger, and an individual read made while bulk results are pending is refused with `BulkPending` rather than silently consuming them (Section~\ref{sec:stale}).
+
+All 6,480 reads across both systems succeeded, so the hardware runs exercised only the success paths of the integrity checks: no CRC mismatch, empty read, or power-on value occurred.
+The failure paths are covered by the fixture-based unit tests (Section~\ref{sec:testing}), but their behavior under real bus faults, such as a disconnected sensor or a marginal pull-up, was not measured.
+
+\subsection{Temporal consistency of multi-sensor reads}
+
+Bulk conversion improves more than poll time; it also changes when each reading is taken.
+In a sequential poll, each sensor is converted and read in turn, so the readings in one poll are taken roughly one conversion time apart.
+With 10 sensors at 12-bit resolution, the first and last readings are taken about 7.2~s apart on Raspberry Pi OS and 7.5~s apart on Ubuntu, and the first reading is that old by the time the poll returns (Fig.~\ref{fig:age}).
+A bulk poll sends a single Convert T to every sensor \cite{ds18b20_datasheet}, so all readings come from the same conversion window, and the oldest is only as old as the readout phase: 0.20~s and 0.15~s at $N=10$ on the two systems (Table~\ref{tab:phases}).
+
+This matters for the applications that motivate multi-sensor buses.
+A monitoring or control loop that compares sensors, for example to compute a temperature gradient or detect a hot spot, implicitly assumes the readings describe the same moment.
+Under sequential polling that assumption fails silently, and it fails worse as the bus grows: the spread scales with $N$, just as poll time does.
+The effect also connects to the stale-read hazard of Section~\ref{sec:stale}.
+rs1wire's default `max\_age` of 1~s would reject most of a sequential poll's readings from $N=5$ onward if they were held to the same freshness standard, whereas every bulk reading in this study fell well within it.
+Sequential libraries do not report this staleness at all; it is simply a property of the loop.
+
+These ages are derived rather than timestamped per sensor.
+The sequential figure assumes each read takes an equal share of the poll, which the near-zero intercepts of the linear fits support (Fig.~\ref{fig:cost}), and the bulk figure is measured from the end of the shared conversion, so it ignores small differences in when individual sensors finish converting within that window.
+
+\subsection{Limitations}
+
+All measurements come from one Raspberry Pi 5 with ten externally powered sensors on a single `w1-gpio` bus at 12-bit resolution, so the results may not hold for larger buses, other bus masters such as DS2482 bridges, or other boards.
+Parasite-powered buses in particular may behave differently, since the kernel releases the bus mutex during conversions when a strong pull-up is used (Section~\ref{sec:w1}).
+Only two kernels were tested, and the bulk-read semantics that rs1wire relies on are defined by the kernel and could change in later versions.
+rs1wire's stale-read guarantees hold only within a single process, because the sysfs interface offers no locking (Section~\ref{sec:stale}).
+Finally, the Python bindings planned as a stretch goal were not built, so rs1wire was compared with the Python libraries only from native Rust rather than through a common Python interface.
+
 \section{Conclusion}
 
-Be sure that the 
-symbols in your equation have been defined before or immediately following 
-the equation.
-Use ``\eqref{eq}'', not ``Eq.~\eqref{eq}'' or ``equation \eqref{eq}'', except at 
-the beginning of a sentence: ``Equation \eqref{eq} is . . .''
+This paper presented rs1wire, a Rust crate that reads DS18B20 temperature sensors through the Linux kernel's w1 sysfs interface instead of timing the 1-Wire protocol in userspace.
+It provides sensor discovery, individual and bulk reads, and resolution and conversion-time configuration.
+Its bulk-read API ties every result to the conversion that produced it and refuses double, expired, and out-of-conversion reads, every failure cause has its own error type, and every read is checked with an independent CRC-8 recomputation.
+
+Benchmarks on a Raspberry Pi 5 with ten sensors under two kernels showed that, for this workload, the read architecture determines performance and the language does not.
+Bulk conversion made a ten-sensor poll 8.2 to 8.6 times faster than sequential polling, reduced its CPU time by about a third, and reduced the age of the oldest reading from over 7~s to at most 0.2~s, while asynchronous sequential reads gave no benefit because the kernel serializes conversions on a bus.
+A linear cost model built from the measurements reproduced the observed speedups to within 0.03 and predicts that the advantage of bulk reads keeps growing with the number of sensors.
+rs1wire's bulk path performed on par with an existing Python bulk-read library, so its stale-read prevention and integrity checks come at no measurable cost.
+
+Future work includes the PyO3 Python bindings left as a stretch goal, which would bring rs1wire's guarantees to existing Python users; evaluation on parasite-powered buses, other bus masters, larger sensor counts, and other single-board computers; and fault-injection tests that exercise the integrity checks on real hardware.
 
 \section*{Acknowledgment}
 
 The author would like to thank all contributors and reviewers for their valuable feedback and support.
 Might acknowledge Professor Ashar here?
 Not sure if he gets his own spot in the author's list or just an acknowledgment as an advisor.
+
+AI Acknowledgement should go here too.
 \nocite{*} % list every references.bib entry; remove once the text \cite{}s its sources
 \bibliographystyle{IEEEtran}
 \bibliography{IEEEabrv,references}

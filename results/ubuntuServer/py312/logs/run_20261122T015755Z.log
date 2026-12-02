@@ -1,0 +1,10 @@
+log: benchmarks/logs/run_20261122T015755Z.log
+Already up to date.
+python: /home/costad3/rs1wire/benchmarks/venv/bin/python (Python 3.12.3)
+    Finished `release` profile [optimized] target(s) in 0.33s
+order: py rs rs py, 15 trials per block, extra args: none
+commit: 9ba106f1c90b
+cpu governor: ondemand, cur freq: 1900000 kHz, soc temp: 48500 m°C, Can't open device file: /dev/vcio
+Try creating a device file with: sudo mknod /dev/vcio c 100 0
+throttled=unknown (no vcgencmd)
+=== py: 01:57:56Z ===
